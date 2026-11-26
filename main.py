@@ -1,0 +1,166 @@
+"""Entry point. Only wraps run_agent: the agent itself lives in agent.py."""
+
+import argparse
+import json
+import sys
+
+from agent import Session, run_agent
+from config import ConfigError, load_config
+from data import DataLoadError, LoadedData, load_transactions
+from llm import GeminiClient, LLMClient, LLMError, LLMResponse, Message
+from prompts import build_system_prompt
+from tools import spending_by_category_tool
+
+PING_TEXT = "השב בעברית במשפט אחד קצר: החיבור למודל עובד."
+DEFAULT_DEMO_QUESTION = "כמה הוצאתי על מסעדות באוקטובר?"
+EXIT_WORDS = {"exit", "quit", "יציאה"}
+CHAT_INTRO = "שלום! אפשר לשאול על ההכנסות וההוצאות בקובץ. להקליד exit כדי לצאת."
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run --ping, --file, or --demo-tool. The demo shows a tool request and does not run it."""
+    _configure_stdout()
+    parser = argparse.ArgumentParser(
+        description="סוכן פיננסי: צ'אט על קובץ CSV, בדיקת חיבור למודל, והדגמת בקשת כלי."
+    )
+    parser.add_argument("--ping", action="store_true", help="שליחת הודעת בדיקה קצרה למודל")
+    parser.add_argument("--file", metavar="PATH", help="נתיב לקובץ CSV. בלי פרמטרים נוספים: מצב צ'אט")
+    parser.add_argument(
+        "--demo-tool",
+        action="store_true",
+        help="שליחת שאלה פיננסית למודל והצגת בקשת הכלי, בלי להריץ אותו",
+    )
+    parser.add_argument(
+        "--question",
+        help="השאלה להדגמת הכלי. ברירת המחדל: כמה הוצאתי על מסעדות באוקטובר?",
+    )
+    args = parser.parse_args(argv)
+    if args.question and not args.demo_tool:
+        print("הפרמטר --question משמש רק יחד עם --demo-tool.")
+        return 2
+    if args.demo_tool and not args.file:
+        print("להדגמת הכלי צריך גם --file PATH, כדי לטעון את הנתונים ולבנות את פרופיל הנתונים.")
+        return 2
+    if not args.ping and not args.file:
+        parser.print_help()
+        print("\nיש לבחור --ping, או --file PATH, או --file PATH --demo-tool.")
+        return 2
+
+    loaded: LoadedData | None = None
+    if args.file:
+        try:
+            loaded = load_transactions(args.file)
+        except DataLoadError as exc:
+            print(str(exc))
+            return 1
+        print(loaded.report.to_hebrew())
+        print()
+        print(loaded.profile.to_hebrew())
+
+    if args.demo_tool:
+        if loaded is None:
+            print("להדגמת הכלי צריך גם --file PATH, כדי לטעון את הנתונים ולבנות את פרופיל הנתונים.")
+            return 2
+        print()
+        question = args.question or DEFAULT_DEMO_QUESTION
+        try:
+            config = load_config()
+            client = GeminiClient(config)
+            print(run_tool_demo(client, build_system_prompt(loaded.profile), question))
+        except (ConfigError, LLMError) as exc:
+            print(str(exc))
+            print("Tool execution: NOT EXECUTED")
+            return 1
+
+    if loaded is not None and not args.demo_tool and not args.ping:
+        try:
+            client = GeminiClient(load_config())
+        except ConfigError as exc:
+            print(str(exc))
+            return 1
+        print()
+        session = Session(llm=client, transactions=loaded.transactions, profile=loaded.profile)
+        run_chat(session)
+        return 0
+
+    if args.ping:
+        if args.file:
+            print()
+        try:
+            config = load_config()
+            client = GeminiClient(config)
+            response = client.generate(
+                history=[Message(role="user", content=PING_TEXT)],
+                tools=[],
+                system_prompt=build_system_prompt(),
+            )
+        except (ConfigError, LLMError) as exc:
+            print(str(exc))
+            return 1
+        print(response.text or "(המודל החזיר תשובה ריקה)")
+    return 0
+
+
+def run_chat(session: Session) -> None:
+    """Advisor mode: read a question, print the answer, keep history between turns."""
+    print(CHAT_INTRO)
+    while True:
+        try:
+            question = input("\nשאלה> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            break
+        if not question:
+            continue
+        if question.casefold() in EXIT_WORDS:
+            break
+        result = run_agent(question, session)
+        print(result.answer)
+        for warning in result.warnings:
+            print(f"אזהרה: {warning}")
+    print("להתראות.")
+
+
+def run_tool_demo(client: LLMClient, system_prompt: str, question: str) -> str:
+    """Send one question with the tool declaration and describe what the model requested.
+
+    This function does not call spending_by_category. Execution belongs to a later step.
+    """
+    response = client.generate(
+        history=[Message(role="user", content=question)],
+        tools=[spending_by_category_tool()],
+        system_prompt=system_prompt,
+    )
+    return format_demo_response(question, response)
+
+
+def format_demo_response(question: str, response: LLMResponse) -> str:
+    """Show the model's function call, or its text if it did not request a tool."""
+    lines = [f"שאלת ההדגמה: {question}"]
+    if response.tool_calls:
+        lines.append("המודל ביקש כלי:")
+        for call in response.tool_calls:
+            args = json.dumps(call.args, ensure_ascii=False, sort_keys=True)
+            lines.append(f"שם: {call.name}")
+            lines.append(f"ארגומנטים: {args}")
+            if call.id:
+                lines.append(f"מזהה: {call.id}")
+        if response.text:
+            lines.append("טקסט נוסף מהמודל:")
+            lines.append(response.text)
+    else:
+        lines.append("המודל החזיר טקסט ולא בקשת כלי:")
+        lines.append(response.text or "(תשובה ריקה)")
+    lines.append("Tool execution: NOT EXECUTED")
+    return "\n".join(lines)
+
+
+def _configure_stdout() -> None:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
