@@ -48,6 +48,9 @@ class Session:
     profile: DataProfile
     mode: Mode = "advisor"
     history: list[Message] = field(default_factory=list)
+    # False for a task that brings its own checklist (the report): every tool is
+    # offered, and there is no load_skill.
+    use_skills: bool = True
 
 
 @dataclass(frozen=True)
@@ -80,6 +83,7 @@ class _TurnState:
     so a loaded skill does not leak into the next question."""
 
     limit: int
+    use_skills: bool = True
     records: list[ToolCallRecord] = field(default_factory=list)
     seen: dict[str, int] = field(default_factory=dict)
     active_skill: str | None = None
@@ -91,6 +95,8 @@ class _TurnState:
 
     def specs(self) -> list[ToolSpec]:
         """Tools offered now: all of them, or the active skill's tools plus the core ones."""
+        if not self.use_skills:
+            return tool_specs()
         return [*tool_specs(allowed_tools(self.active_skill)), load_skill_tool()]
 
 
@@ -114,8 +120,8 @@ def run_agent(user_message: str, session: Session) -> AgentResult:
     turn_start = len(session.history)
     session.history.append(Message(role="user", content=user_message))
 
-    state = _TurnState(limit=TOOL_LIMITS[session.mode])
-    system_prompt = build_system_prompt(session.profile)
+    state = _TurnState(limit=TOOL_LIMITS[session.mode], use_skills=session.use_skills)
+    system_prompt = build_system_prompt(session.profile, include_skills=session.use_skills)
     steps = 0
 
     def finish(answer: str, reason: StopReason) -> AgentResult:
@@ -156,12 +162,15 @@ def _run_batch(calls: list[ToolCall], session: Session, state: _TurnState) -> No
     stop: _Stop | None = None
     for call in calls:
         key = _call_key(call)
-        state.seen[key] = state.seen.get(key, 0) + 1
+        # Loading a skill again is a legitimate switch back, not a loop.
+        # The tool limit below still guarantees the loop ends.
+        if call.name != LOAD_SKILL:
+            state.seen[key] = state.seen.get(key, 0) + 1
 
-        if state.seen[key] >= 3:
+        if state.seen.get(key, 0) >= 3:
             outcome = _blocked(call, state, "REPEATED_CALL", "הבקשה הזו כבר נשלחה. העצירה בוצעה.")
             stop = stop or _Stop("repeated_call", REPEATED_MESSAGE)
-        elif state.seen[key] == 2:
+        elif state.seen.get(key, 0) == 2:
             outcome = _blocked(
                 call,
                 state,
@@ -210,6 +219,8 @@ def _blocked(call: ToolCall, state: _TurnState, code: str, message: str) -> dict
 def _execute(call: ToolCall, session: Session, state: _TurnState) -> dict[str, Any]:
     """Run load_skill, or a data tool that the active skill allows."""
     if call.name == LOAD_SKILL:
+        if not state.use_skills:
+            return tool_error("UNKNOWN_TOOL", "במשימה הזו אין Skills. כל הכלים כבר זמינים.")
         outcome = load_skill(call.args)
         if outcome.get("success"):
             state.active_skill = outcome["data"]["name"]

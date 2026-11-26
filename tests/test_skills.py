@@ -112,3 +112,20 @@ def test_verbose_lists_each_tool_and_the_model() -> None:
     assert '1. find_anomalies {"month": "2026-10"} | 3ms | OK | anomalies: 1' in printed
     assert "לא הורץ" in printed
     assert printed.endswith("מודל: gemini-3.5-flash-lite")
+
+
+def test_switching_back_to_an_earlier_skill_is_allowed() -> None:
+    def load(name: str, call_id: str) -> LLMResponse:
+        return tools_response(ToolCall(id=call_id, name="load_skill", args={"name": name}))
+
+    llm = ScriptedLLM(
+        [
+            load("financial_analysis", "1"),
+            load("anomaly_detection", "2"),
+            load("financial_analysis", "3"),
+            text("סיום"),
+        ]
+    )
+    result = run_agent("ניתוח", Session(llm=llm, transactions=ROWS, profile=PROFILE))
+    assert result.stopped_reason == "final"
+    assert [r.executed for r in result.tool_calls] == [True, True, True]
