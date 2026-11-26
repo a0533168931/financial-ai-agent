@@ -44,6 +44,6 @@ If the user asks "why", explain. Do not just change code.
 - Do not call the real API in unit tests.
 
 ## Do not
-- Do not add a web UI, server, database, auth, or multi-agent logic.
+- The web layer (server.py with FastAPI, frontend/ with React + Tailwind, decided by the user after step 6) only wraps run_agent. Do not add a database, auth, or multi-agent logic.
 - Do not add dependencies that are not in the spec without asking.
 - Do not rewrite files outside the current step.

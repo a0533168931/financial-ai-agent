@@ -9,7 +9,8 @@ from agent import AgentResult, Session, run_agent
 from config import ConfigError, load_config
 from data import DataLoadError, LoadedData, load_transactions
 from llm import GeminiClient, LLMClient, LLMError, LLMResponse, Message
-from prompts import REPORT_SECTIONS, REPORT_TASK, build_system_prompt
+from prompts import build_system_prompt
+from report import build_report, report_session
 from tools import spending_by_category_tool
 
 PING_TEXT = "השב בעברית במשפט אחד קצר: החיבור למודל עובד."
@@ -98,14 +99,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print()
         if args.report:
-            session = Session(
-                llm=client,
-                transactions=loaded.transactions,
-                profile=loaded.profile,
-                mode="autonomous",
-                use_skills=False,  # REPORT_TASK is its own checklist and needs tools from several skills
-            )
-            return run_report(session, loaded, REPORTS_DIR, verbose=args.verbose)
+            return run_report(report_session(client, loaded), loaded, REPORTS_DIR, verbose=args.verbose)
         session = Session(llm=client, transactions=loaded.transactions, profile=loaded.profile)
         run_chat(session, verbose=args.verbose)
         return 0
@@ -156,63 +150,23 @@ def run_report(
     reports_dir: Path,
     verbose: bool = False,
 ) -> int:
-    """Autonomous mode: one task, one fresh session, a Markdown file at the end.
+    """Autonomous mode: run the report task and save it as a Markdown file.
 
-    The report is saved only if the agent finished and wrote every section.
-    Otherwise (a clarifying question, a stop, a model error) nothing is saved.
+    Nothing is saved if the agent did not write every section.
     """
     print("הסוכן מנתח את הנתונים וכותב דוח. זה יכול לקחת דקה...")
-    result = run_agent(REPORT_TASK, session)
+    outcome = build_report(session, loaded)
     if verbose:
-        print(format_verbose(result))
-    missing = [h for h in REPORT_SECTIONS if h not in result.answer]
-    if result.stopped_reason != "final" or missing:
+        print(format_verbose(outcome.result))
+    if outcome.text is None:
         print("הדוח לא נשמר.")
-        if result.stopped_reason == "final" and len(missing) < len(REPORT_SECTIONS):
-            print("חסרים בדוח הפרקים: " + ", ".join(missing))
-        print(result.answer)
+        print(outcome.message)
         return 1
-    body = result.answer[result.answer.index(REPORT_SECTIONS[0]):]
-    text = report_header(loaded) + "\n\n" + body.strip() + "\n"
-    if result.warnings:
-        text += "\n> אזהרות: " + " ".join(result.warnings) + "\n"
     reports_dir.mkdir(parents=True, exist_ok=True)
     path = reports_dir / f"report-{loaded.profile.today.isoformat()}.md"
-    path.write_text(text, encoding="utf-8")
+    path.write_text(outcome.text, encoding="utf-8")
     print(f"הדוח נשמר: {path}")
     return 0
-
-
-def report_header(loaded: LoadedData) -> str:
-    """The title and "period and data" section, written by code, not by the model."""
-    report, profile = loaded.report, loaded.profile
-    if profile.start_date and profile.end_date:
-        period = f"{profile.start_date.isoformat()} עד {profile.end_date.isoformat()}"
-    else:
-        period = "אין נתונים"
-    lines = [
-        "# דוח פיננסי",
-        "",
-        "## תקופה ונתונים",
-        f"- תקופת הנתונים: {period}",
-        f"- חודשים: {', '.join(profile.months) or 'אין'}",
-        f"- שורות שנטענו: {report.rows_loaded} מתוך {report.rows_read}",
-        f"- העברות שהוחרגו מהסיכומים: {report.excluded_transfers}",
-    ]
-    warnings: list[str] = []
-    if profile.last_month_partial and profile.end_date:
-        warnings.append(
-            f"החודש {profile.last_month} חלקי (נתונים עד {profile.end_date.isoformat()}), "
-            "ולכן הוא לא משקף חודש מלא."
-        )
-    if report.rows_skipped:
-        reasons = ", ".join(f"{reason} ({count})" for reason, count in report.skip_reasons.items())
-        warnings.append(f"{report.rows_skipped} שורות דולגו: {reasons}")
-    warnings.extend(report.warnings)
-    lines.append("- אזהרות: " + ("אין" if not warnings else ""))
-    lines.extend(f"  - {warning}" for warning in warnings)
-    lines.append(f"- הדוח נוצר: {profile.today.isoformat()}. הדוח הוא כלי עזר לניתוח, לא ייעוץ פיננסי.")
-    return "\n".join(lines)
 
 
 def format_verbose(result: AgentResult) -> str:

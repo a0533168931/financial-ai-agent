@@ -6,7 +6,8 @@ from pathlib import Path
 from agent import TOOL_LIMITS, Session
 from data import load_transactions
 from llm import ToolCall
-from main import report_header, run_report
+from main import run_report
+from report import report_header
 from prompts import REPORT_SECTIONS, REPORT_TASK
 from tests.test_agent import ScriptedLLM, text, tools_response
 

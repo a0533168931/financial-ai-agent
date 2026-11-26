@@ -51,6 +51,23 @@ GEMINI_FALLBACK_MODELS=      # ריק = gemini-3.8-flash, gemini-3.5-flash-lite
 
 בחלק מהטרמינלים עברית מוצגת הפוכה. לכן הדוח נשמר גם כקובץ Markdown.
 
+### אתר
+
+האתר עוטף את אותה פונקציה `run_agent`: שרת FastAPI (`server.py`) ואפליקציית React בעברית עם Tailwind (`frontend/`). אפשר להעלות CSV או לנסות את קובץ הדוגמה, לשוחח עם הסוכן, ולהפיק דוח חודשי עם כפתור הורדה. השיחות נשמרות רק בזיכרון השרת, למשך שעה.
+
+```powershell
+# פעם אחת: התקנה ובנייה של האתר
+cd frontend
+npm install
+npm run build
+cd ..
+
+# הרצה: האתר יעלה בכתובת http://localhost:8000
+.venv\Scripts\python -m uvicorn server:app --port 8000
+```
+
+בזמן פיתוח של ה-frontend אפשר להריץ במקביל `npm run dev` בתיקייה `frontend`, ולגלוש לכתובת http://localhost:5173. הבקשות ל-`/api` מועברות אוטומטית לשרת.
+
 ### פורמט הקובץ
 
 עמודות חובה: תאריך, תיאור, וסכום (או עמודות חובה וזכות). כותרות בעברית או באנגלית: `date/תאריך`, `description/תיאור/פרטים`, `amount/סכום`, `debit/חובה`, `credit/זכות`, `category/קטגוריה`, `kind/סוג`, `currency/מטבע`.
@@ -72,6 +89,9 @@ GEMINI_FALLBACK_MODELS=      # ריק = gemini-3.8-flash, gemini-3.5-flash-lite
 | קובץ | תפקיד |
 |---|---|
 | `main.py` | נקודת הכניסה בטרמינל. רק עוטף את `run_agent` |
+| `server.py` | שרת ה-web (FastAPI). גם הוא רק עוטף את `run_agent` |
+| `report.py` | הדוח האוטונומי, משותף לטרמינל ולאתר |
+| `frontend/` | אפליקציית React בעברית (RTL) עם Tailwind |
 | `agent.py` | `run_agent(user_message, session) -> AgentResult`: הלולאה והבקרות |
 | `number_check.py` | בדיקה שכל מספר בתשובה הגיע מהכלים |
 | `llm.py` | כל התקשורת עם Gemini, כולל ניסיון חוזר ומעבר למודל גיבוי |
@@ -142,4 +162,4 @@ GEMINI_FALLBACK_MODELS=      # ריק = gemini-3.8-flash, gemini-3.5-flash-lite
 
 ## אחרי ה-MVP
 
-אתר עם FastAPI וצ'אט React בעברית (RTL) שמעלה קובץ CSV, Claude כספק נוסף ב-`llm.py`, Skills נוספים (Trend Analysis, Report Generation), תקציבים ויעדים.
+Claude כספק נוסף ב-`llm.py`, Skills נוספים (Trend Analysis, Report Generation), תקציבים ויעדים.
