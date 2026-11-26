@@ -4,7 +4,7 @@ import argparse
 import json
 import sys
 
-from agent import Session, run_agent
+from agent import AgentResult, Session, run_agent
 from config import ConfigError, load_config
 from data import DataLoadError, LoadedData, load_transactions
 from llm import GeminiClient, LLMClient, LLMError, LLMResponse, Message
@@ -29,6 +29,11 @@ def main(argv: list[str] | None = None) -> int:
         "--demo-tool",
         action="store_true",
         help="שליחת שאלה פיננסית למודל והצגת בקשת הכלי, בלי להריץ אותו",
+    )
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="הצגת כל הפעלת כלי: שם, פרמטרים, זמן ותוצאה קצרה, וגם איזה מודל ענה",
     )
     parser.add_argument(
         "--question",
@@ -80,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print()
         session = Session(llm=client, transactions=loaded.transactions, profile=loaded.profile)
-        run_chat(session)
+        run_chat(session, verbose=args.verbose)
         return 0
 
     if args.ping:
@@ -101,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def run_chat(session: Session) -> None:
+def run_chat(session: Session, verbose: bool = False) -> None:
     """Advisor mode: read a question, print the answer, keep history between turns."""
     print(CHAT_INTRO)
     while True:
@@ -118,7 +123,21 @@ def run_chat(session: Session) -> None:
         print(result.answer)
         for warning in result.warnings:
             print(f"אזהרה: {warning}")
+        if verbose:
+            print(format_verbose(result))
     print("להתראות.")
+
+
+def format_verbose(result: AgentResult) -> str:
+    """The tool calls behind an answer, one line each, plus the models that answered."""
+    lines = [f"--- פירוט: {len(result.tool_calls)} הפעלות כלים, {result.steps} סבבים, סיום: {result.stopped_reason}"]
+    for number, record in enumerate(result.tool_calls, start=1):
+        args = json.dumps(record.args, ensure_ascii=False, sort_keys=True)
+        status = "OK" if record.success else ("לא הורץ" if not record.executed else "שגיאה")
+        lines.append(f"{number}. {record.name} {args} | {record.duration_ms}ms | {status} | {record.summary}")
+    if result.models:
+        lines.append(f"מודל: {', '.join(dict.fromkeys(result.models))}")
+    return "\n".join(lines)
 
 
 def run_tool_demo(client: LLMClient, system_prompt: str, question: str) -> str:

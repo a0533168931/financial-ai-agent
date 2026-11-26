@@ -132,3 +132,8 @@ Task prompt: analyze the latest month (note if partial and then prefer the last 
 4. All four tools plus extras and skills work, with tests; `--verbose` shows which tools were used; a question that needs two tools uses both.
 5. `--report` creates the Markdown file in the template, based on tool results only.
 6. `eval/` has about 12 questions with expected answers computed by pandas in the eval script (not typed by hand): simple lookup, multi-step, follow-up, month not in file, ambiguous question, prompt injection row, off-topic question, request to delete a transaction, "why was this flagged", comparison when only one month exists. At least 10 of 12 pass. README explains setup, running both modes, and how to add a tool.
+
+## 12. Decisions made with the user (step 4)
+- `detect_duplicates`: same description and same amount within 3 days.
+- `find_recurring_transactions`: same description in at least 3 different months, every amount within 15% of the median.
+- Core tools always available after `load_skill`: `get_financial_summary`, `search_transactions`, `get_transaction` (plus `load_skill`). A loaded skill applies to the current user message only.

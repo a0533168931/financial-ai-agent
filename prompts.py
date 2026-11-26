@@ -1,6 +1,7 @@
 """System prompt for the financial agent."""
 
 from schemas import DataProfile
+from skills import skills_summary
 
 BASE_SYSTEM_PROMPT = """\
 You are a financial AI agent that analyzes the user's transaction data. Always answer in clear, concise Hebrew. Show money in ILS (₪).
@@ -20,8 +21,8 @@ Autonomous tasks: plan briefly, call only the relevant tools, stop when the task
 def build_system_prompt(profile: DataProfile | None = None) -> str:
     """Return the base prompt, and append the data profile when a file is loaded.
 
-    Today's date is already inside the profile text. The skills list is added in a later step.
+    Today's date is already inside the profile text. The short skills list comes last.
     """
     if profile is None:
         return BASE_SYSTEM_PROMPT
-    return f"{BASE_SYSTEM_PROMPT.rstrip()}\n\n{profile.to_hebrew()}\n"
+    return f"{BASE_SYSTEM_PROMPT.rstrip()}\n\n{profile.to_hebrew()}\n\n{skills_summary()}\n"

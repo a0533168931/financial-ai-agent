@@ -428,14 +428,14 @@ def _build_profile(transactions: list[Transaction], today: date) -> DataProfile:
         end_date=end,
         months=months,
         last_month=end.strftime("%Y-%m"),
-        last_month_partial=end < _month_end(end),
+        last_month_partial=end < month_end(end),
         categories=categories,
         transaction_count=len(transactions),
         today=today,
     )
 
 
-def _month_end(value: date) -> date:
+def month_end(value: date) -> date:
     if value.month == 12:
         return date(value.year, 12, 31)
     return date(value.year, value.month + 1, 1) - timedelta(days=1)

@@ -9,7 +9,7 @@ import pytest
 from agent import TOOL_LIMITS, Session, run_agent, trim_history
 from llm import LLMError, LLMResponse, Message, ToolCall
 from schemas import DataProfile, Transaction
-from tools import execute_tool, tool_specs
+from tools import TOOL_NAMES, execute_tool, tool_specs
 
 
 def tx(row_id: int, amount: str, category: str, when: date) -> Transaction:
@@ -47,9 +47,11 @@ class ScriptedLLM:
     def __init__(self, responses: list[LLMResponse | Exception]) -> None:
         self.responses = list(responses)
         self.calls: list[list[Message]] = []
+        self.offers: list[list[str]] = []
 
     def generate(self, history, tools, system_prompt):
         self.calls.append(list(history))
+        self.offers.append([spec.name for spec in tools])
         self.tools = tools
         self.system_prompt = system_prompt
         if not self.responses:
@@ -106,7 +108,7 @@ def test_tool_request_is_executed_and_result_goes_back_to_the_model() -> None:
         "transaction_count": 2,
     }
     assert "תאריך היום: 2026-11-26" in llm.system_prompt
-    assert [spec.name for spec in llm.tools] == ["spending_by_category"]
+    assert [spec.name for spec in llm.tools] == [*TOOL_NAMES, "load_skill"]
 
 
 def test_several_tool_calls_in_one_response_all_run_and_return_together() -> None:
@@ -289,4 +291,8 @@ def test_agent_module_does_not_import_a_provider_sdk() -> None:
 
 
 def test_tool_specs_lists_allowed_tools() -> None:
-    assert [spec.name for spec in tool_specs()] == ["spending_by_category"]
+    assert [spec.name for spec in tool_specs()] == list(TOOL_NAMES)
+    assert [spec.name for spec in tool_specs(["find_anomalies", "get_transaction"])] == [
+        "find_anomalies",
+        "get_transaction",
+    ]
