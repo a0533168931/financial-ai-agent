@@ -10,7 +10,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from llm import LLMClient, LLMError, Message, ToolCall, ToolSpec
+from llm import LLMClient, LLMError, LLMResponse, Message, ToolCall, ToolSpec
+from number_check import find_problems
 from prompts import build_system_prompt
 from schemas import DataProfile, Transaction
 from skills import LOAD_SKILL, allowed_tools, load_skill, load_skill_tool
@@ -33,6 +34,12 @@ REPEATED_MESSAGE = (
 )
 ERROR_MESSAGE = "לא הצלחתי לקבל תשובה מהמודל כרגע. נסו שוב בעוד רגע. ({detail})"
 EMPTY_MESSAGE = "המודל לא החזיר תשובה. נסו לנסח את השאלה מחדש."
+CORRECTION_PROMPT = (
+    "Your answer contains numbers that do not appear in the tool results, or are attached "
+    "to the wrong category: {numbers}. Rewrite the same answer, in Hebrew, using only numbers "
+    "exactly as the tools returned them. Do not calculate anything. Keep the same structure."
+)
+NUMBER_WARNING = "חלק מהמספרים בתשובה לא אומתו מול תוצאות הכלים: {numbers}"
 
 
 @dataclass
@@ -88,6 +95,7 @@ class _TurnState:
     seen: dict[str, int] = field(default_factory=dict)
     active_skill: str | None = None
     models: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
     @property
     def executed(self) -> int:
@@ -134,11 +142,14 @@ def run_agent(user_message: str, session: Session) -> AgentResult:
             if response.model:
                 state.models.append(response.model)
             if not response.tool_calls:
+                response = _verify_numbers(response, session, state, system_prompt, turn_start)
                 answer = response.text or EMPTY_MESSAGE
                 session.history.append(
                     Message(role="assistant", content=answer, raw=response.raw)
                 )
-                return finish(answer, "final")
+                result = finish(answer, "final")
+                result.warnings.extend(state.warnings)
+                return result
             # The model turn that requested tools is stored unchanged (raw),
             # followed by one result per request, in the same order.
             session.history.append(
@@ -206,6 +217,43 @@ def _run_batch(calls: list[ToolCall], session: Session, state: _TurnState) -> No
     # We stop only when it asks for one more execution than the limit.
     if stop is not None:
         raise stop
+
+
+def _verify_numbers(
+    response: LLMResponse,
+    session: Session,
+    state: _TurnState,
+    system_prompt: str,
+    turn_start: int,
+) -> LLMResponse:
+    """Number check after the final answer: one correction round, then a warning.
+
+    Allowed numbers come from this turn's tool results and the data profile.
+    The correction request is sent once and is not stored in the history.
+    """
+    answer = response.text or ""
+    tool_results = [
+        m.content or "" for m in session.history[turn_start:] if m.role == "tool"
+    ]
+    profile_text = session.profile.to_hebrew()
+    problems = find_problems(answer, tool_results, profile_text)
+    if not problems:
+        return response
+    correction = Message(role="user", content=CORRECTION_PROMPT.format(numbers=", ".join(problems)))
+    try:
+        corrected = session.llm.generate([*session.history, correction], [], system_prompt)
+    except LLMError:
+        corrected = None
+    if corrected is not None and corrected.model:
+        state.models.append(corrected.model)
+    if corrected is not None and corrected.text and not corrected.tool_calls:
+        remaining = find_problems(corrected.text, tool_results, profile_text)
+        if not remaining:
+            return corrected
+        if len(remaining) < len(problems):
+            response, problems = corrected, remaining
+    state.warnings.append(NUMBER_WARNING.format(numbers=", ".join(problems)))
+    return response
 
 
 def _blocked(call: ToolCall, state: _TurnState, code: str, message: str) -> dict[str, Any]:
