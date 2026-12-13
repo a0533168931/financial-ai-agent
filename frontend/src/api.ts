@@ -43,6 +43,41 @@ export interface TransactionRow {
   flags: string[]
 }
 
+export interface CategoryTotal {
+  category: string
+  amount: string
+  share_percent: string | null
+  transaction_count: number
+}
+
+export interface Stats {
+  analysis_month: string | null
+  analysis_month_partial: boolean
+  previous_month: string | null
+  kpis: {
+    income: string | null
+    expenses: string | null
+    balance: string | null
+    savings_rate_percent: string | null
+    expenses_change_percent: string | null
+  }
+  monthly: { month: string; income: string; expenses: string; balance: string; partial: boolean }[]
+  categories: CategoryTotal[]
+  top_expenses: { id: number; date: string; description: string; amount: string; category: string; share_of_expenses_percent: string | null }[]
+  anomalies: { id: number; date: string; description: string; amount: string; category: string; reason: string }[]
+  duplicates: { description: string; amount: string; charges: number; extra_amount: string; transactions: { id: number; date: string }[] }[]
+  recurring: {
+    recurring?: { description: string; category: string; typical_amount: string; months: string[]; occurrences: number }[]
+    estimated_monthly_total?: string
+  }
+}
+
+export interface InsightsResponse {
+  text: string
+  warnings: string[]
+  ok: boolean
+}
+
 export interface ReportResponse {
   report: string | null
   message: string
@@ -83,6 +118,9 @@ export const api = {
     request<{ ok: boolean }>(`/api/session/${sessionId}/reset`, { method: 'POST' }),
   report: (sessionId: string) => request<ReportResponse>('/api/report', json({ session_id: sessionId })),
   transactions: (sessionId: string) => request<TransactionRow[]>(`/api/session/${sessionId}/transactions`),
+  stats: (sessionId: string) => request<Stats>(`/api/session/${sessionId}/stats`),
+  insights: (sessionId: string) =>
+    request<InsightsResponse>(`/api/session/${sessionId}/insights`, { method: 'POST' }),
 }
 
 // Hebrew names for the agent's tools, shown in "how I got this answer".

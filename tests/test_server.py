@@ -143,3 +143,43 @@ def test_transactions_endpoint_returns_normalized_rows(make_client) -> None:
     assert any(r["flags"] == ["transfer"] for r in rows)
     assert any(r["flags"] == ["refund"] for r in rows)
     assert client.get("/api/session/nope/transactions").status_code == 404
+
+
+def test_stats_come_from_tools_without_calling_the_model(make_client) -> None:
+    client, llm = make_client([])
+    session_id = client.post("/api/session/sample").json()["session_id"]
+    stats = client.get(f"/api/session/{session_id}/stats").json()
+    assert llm.calls == []
+    assert stats["analysis_month"] == "2026-10"  # 2026-11 is partial
+    assert stats["previous_month"] == "2026-09"
+    assert stats["kpis"] == {
+        "income": "18500.00",
+        "expenses": "6886.70",
+        "balance": "11613.30",
+        "savings_rate_percent": "62.77",
+        "expenses_change_percent": "-52.37",
+    }
+    assert [m["month"] for m in stats["monthly"]] == ["2026-08", "2026-09", "2026-10", "2026-11"]
+    assert stats["monthly"][-1]["partial"] is True
+    assert stats["categories"][0]["category"] == "שכר דירה"
+    assert stats["duplicates"][0]["description"] == "נטפליקס"
+
+
+def test_insights_run_the_agent_in_a_fresh_session(make_client) -> None:
+    client, llm = make_client([text("- ההוצאות באוקטובר ירדו לעומת ספטמבר.")])
+    session_id = client.post("/api/session/sample").json()["session_id"]
+    body = client.post(f"/api/session/{session_id}/insights").json()
+    assert body["ok"] is True
+    assert body["text"].startswith("- ההוצאות")
+    assert server.store.get(session_id).session.history == []
+
+
+def test_stats_for_a_single_partial_month(make_client) -> None:
+    client, _ = make_client([])
+    csv = "date,description,amount,category,kind\n2026-10-01,פיצה,150,מסעדות,expense\n"
+    session_id = client.post("/api/session/upload", files={"file": ("a.csv", csv.encode(), "text/csv")}).json()["session_id"]
+    stats = client.get(f"/api/session/{session_id}/stats").json()
+    assert stats["analysis_month"] == "2026-10"
+    assert stats["analysis_month_partial"] is True
+    assert stats["previous_month"] is None
+    assert stats["kpis"]["savings_rate_percent"] is None

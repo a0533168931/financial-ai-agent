@@ -1,9 +1,10 @@
 import { useCallback, useState } from 'react'
-import { api, type DatasetInfo } from './api'
+import { api, type DatasetInfo, type InsightsResponse } from './api'
 import { Chat, type ChatMessage } from './components/Chat'
 import { DataPanel } from './components/DataPanel'
 import { FileView } from './components/FileView'
 import { ReportView } from './components/ReportView'
+import { StatsView } from './components/StatsView'
 import { Welcome } from './components/Welcome'
 
 interface ReportState {
@@ -20,6 +21,8 @@ export default function App() {
   const [thinking, setThinking] = useState(false)
   const [report, setReport] = useState<ReportState | null>(null)
   const [viewingFile, setViewingFile] = useState(false)
+  const [tab, setTab] = useState<'chat' | 'stats'>('chat')
+  const [insights, setInsights] = useState<InsightsResponse | null>(null)
 
   async function open(load: () => Promise<DatasetInfo>) {
     setLoadingFile(true)
@@ -27,6 +30,8 @@ export default function App() {
     try {
       setData(await load())
       setMessages([])
+      setInsights(null)
+      setTab('chat')
     } catch (error) {
       setLoadError((error as Error).message)
     } finally {
@@ -112,7 +117,36 @@ export default function App() {
                 setMessages([])
               }}
             />
-            <Chat messages={messages} thinking={thinking} onSend={send} />
+            <div className="flex min-h-0 flex-1 flex-col gap-3">
+              <div className="flex gap-1 self-start rounded-xl bg-slate-200/70 p-1" role="tablist" aria-label="תצוגה">
+                {(
+                  [
+                    ['chat', "צ'אט עם הסוכן"],
+                    ['stats', 'ניתוח וסטטיסטיקות'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    role="tab"
+                    aria-selected={tab === key}
+                    onClick={() => setTab(key)}
+                    className={`rounded-lg px-4 py-1.5 text-sm font-medium transition ${
+                      tab === key ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {tab === 'chat' ? (
+                <Chat messages={messages} thinking={thinking} onSend={send} />
+              ) : (
+                <div className="min-h-0 flex-1 overflow-y-auto">
+                  <StatsView sessionId={data.session_id} insights={insights} onInsights={setInsights} />
+                </div>
+              )}
+            </div>
           </div>
         )}
       </main>

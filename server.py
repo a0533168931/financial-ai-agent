@@ -12,7 +12,7 @@ import uuid
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.staticfiles import StaticFiles
@@ -23,6 +23,7 @@ from config import ConfigError, load_config
 from data import DataLoadError, LoadedData, load_transactions
 from llm import GeminiClient, LLMClient
 from report import build_report, report_session
+from stats import INSIGHTS_TASK, build_stats
 
 ROOT = Path(__file__).resolve().parent
 SAMPLE_FILE = ROOT / "sample_data" / "transactions.csv"
@@ -229,6 +230,29 @@ def chat(request: ChatRequest) -> ChatResponse:
         tools=_tools(result),
         models=list(dict.fromkeys(result.models)),
     )
+
+
+@app.get("/api/session/{session_id}/stats")
+def stats(session_id: str) -> dict[str, Any]:
+    """Numbers and chart data for the analysis screen. Tools only, no model: instant."""
+    web_session = store.get(session_id)
+    return build_stats(web_session.loaded.transactions, web_session.loaded.profile)
+
+
+class InsightsResponse(BaseModel):
+    text: str
+    warnings: list[str]
+    ok: bool
+
+
+@app.post("/api/session/{session_id}/insights", response_model=InsightsResponse)
+def insights(session_id: str, llm: LLMClient = Depends(get_llm)) -> InsightsResponse:
+    """A short written analysis by the agent, in a fresh session (the chat is not touched)."""
+    web_session = store.get(session_id)
+    loaded = web_session.loaded
+    session = Session(llm=llm, transactions=loaded.transactions, profile=loaded.profile, use_skills=False)
+    result = run_agent(INSIGHTS_TASK, session)
+    return InsightsResponse(text=result.answer, warnings=result.warnings, ok=result.stopped_reason == "final")
 
 
 @app.post("/api/report", response_model=ReportResponse)
