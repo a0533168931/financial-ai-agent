@@ -261,3 +261,61 @@ def test_fallback_list_comes_from_env(monkeypatch) -> None:
     assert config.models == ("gemini-3.6-flash", "a", "b")
     monkeypatch.setenv("GEMINI_FALLBACK_MODELS", "none")
     assert load_config().models == ("gemini-3.6-flash",)
+
+
+def test_timeout_moves_to_the_next_model_without_retrying(monkeypatch) -> None:
+    client, calls = _client_with(monkeypatch, {"main": [_ApiError(504, "DEADLINE_EXCEEDED")], "backup-1": ["מהיר"]})
+    response = _ask(client)
+    assert response.model == "backup-1"
+    assert calls == ["main", "backup-1"]
+
+
+class _QuotaError(_ApiError):
+    """A 429 that says how long to wait, in the shape Gemini uses."""
+
+    def __init__(self, delay: str) -> None:
+        super().__init__(429, "RESOURCE_EXHAUSTED")
+        self.details = {"error": {"code": 429, "details": [{"retryDelay": delay}]}}
+
+
+def test_a_stuck_model_is_skipped_on_the_next_call(monkeypatch) -> None:
+    client, calls = _client_with(
+        monkeypatch, {"main": [_ApiError(504, "DEADLINE_EXCEEDED"), "חזרתי"], "backup-1": ["א", "ב"]}
+    )
+    _ask(client)
+    _ask(client)
+    assert calls == ["main", "backup-1", "backup-1"]
+
+
+def test_a_skipped_model_is_used_again_after_the_cooldown(monkeypatch) -> None:
+    from llm import COOLDOWN_SECONDS
+
+    clock = [1000.0]
+    client, calls = _client_with(
+        monkeypatch, {"main": [_ApiError(504, "DEADLINE_EXCEEDED"), "חזרתי"], "backup-1": ["א"]}
+    )
+    monkeypatch.setattr("llm.time.monotonic", lambda: clock[0])
+    _ask(client)
+    clock[0] += COOLDOWN_SECONDS + 1
+    assert _ask(client).model == "main"
+
+
+def test_used_up_quota_is_not_retried_and_waits_as_long_as_asked(monkeypatch) -> None:
+    clock = [1000.0]
+    client, calls = _client_with(monkeypatch, {"main": [_QuotaError("80762s")], "backup-1": ["א", "ב"]})
+    monkeypatch.setattr("llm.time.monotonic", lambda: clock[0])
+    _ask(client)
+    clock[0] += 3600
+    _ask(client)
+    assert calls == ["main", "backup-1", "backup-1"]
+
+
+def test_when_every_model_is_cooling_down_they_are_still_tried(monkeypatch) -> None:
+    client, calls = _client_with(monkeypatch, {"main": [_QuotaError("500s"), "עובד"]}, fallbacks=())
+    assert _ask(client).text == "עובד"
+    assert calls == ["main", "main"]
+
+
+def test_answer_split_into_parts_is_joined_without_breaking_words() -> None:
+    parts = [types.Part(text="מזג הא"), types.Part(text="וויר\n"), types.Part(text="שורה")]
+    assert _to_response(_FunctionCallResponse(parts)).text == "מזג האוויר\nשורה"

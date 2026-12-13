@@ -36,7 +36,7 @@ ERROR_MESSAGE = "לא הצלחתי לקבל תשובה מהמודל כרגע. נ
 EMPTY_MESSAGE = "המודל לא החזיר תשובה. נסו לנסח את השאלה מחדש."
 CORRECTION_PROMPT = (
     "Your answer contains numbers that do not appear in the tool results, or are attached "
-    "to the wrong category: {numbers}. Rewrite the same answer, in Hebrew, using only numbers "
+    "to the wrong category, month, kind (income/expenses) or direction: {numbers}. Rewrite the same answer, in Hebrew, using only numbers "
     "exactly as the tools returned them. Do not calculate anything. Keep the same structure."
 )
 NUMBER_WARNING = "חלק מהמספרים בתשובה לא אומתו מול תוצאות הכלים: {numbers}"
@@ -236,18 +236,21 @@ def _verify_numbers(
         m.content or "" for m in session.history[turn_start:] if m.role == "tool"
     ]
     profile_text = session.profile.to_hebrew()
-    problems = find_problems(answer, tool_results, profile_text)
+    question = session.history[turn_start].content or ""
+    problems = find_problems(answer, tool_results, profile_text, question)
     if not problems:
         return response
+    # The model must see the answer it is asked to fix.
+    draft = Message(role="assistant", content=answer, raw=response.raw)
     correction = Message(role="user", content=CORRECTION_PROMPT.format(numbers=", ".join(problems)))
     try:
-        corrected = session.llm.generate([*session.history, correction], [], system_prompt)
+        corrected = session.llm.generate([*session.history, draft, correction], [], system_prompt)
     except LLMError:
         corrected = None
     if corrected is not None and corrected.model:
         state.models.append(corrected.model)
     if corrected is not None and corrected.text and not corrected.tool_calls:
-        remaining = find_problems(corrected.text, tool_results, profile_text)
+        remaining = find_problems(corrected.text, tool_results, profile_text, question)
         if not remaining:
             return corrected
         if len(remaining) < len(problems):

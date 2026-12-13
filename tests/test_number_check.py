@@ -64,6 +64,7 @@ def test_bad_answer_gets_one_correction_round() -> None:
     assert result.warnings == []
     correction = llm.calls[-1][-1]
     assert "777" in correction.content
+    assert llm.calls[-1][-2].content == "הוצאת 777 ₪."  # the model sees the answer it must fix
     assert llm.offers[-1] == []  # the correction round offers no tools
     # The correction request is not kept in the conversation history.
     assert [m.content for m in session.history if m.role == "user"] == ["כמה הוצאתי באוקטובר?"]
@@ -89,3 +90,9 @@ def test_good_answer_needs_no_extra_model_call() -> None:
     llm = ScriptedLLM([ask_spending(), text("הוצאת 500.50 ₪ באוקטובר.")])
     run_agent("כמה?", Session(llm=llm, transactions=ROWS, profile=PROFILE))
     assert len(llm.calls) == 2
+
+
+def test_a_number_from_the_question_is_allowed_only_when_denied() -> None:
+    question = "למה הוצאתי 9,000 ₪ על דלק?"
+    assert find_problems("לא נמצאה הוצאה של 9,000 ₪ על דלק.", [SPENDING], question=question) == []
+    assert find_problems("הוצאת 9,000 ₪ על דלק כי נסעת הרבה.", [SPENDING], question=question) == ["9,000"]

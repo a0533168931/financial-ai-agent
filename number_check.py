@@ -1,8 +1,9 @@
 """Check that the numbers in a final answer came from the tools.
 
-This is an existence check, not a proof of correctness (SPEC.md 18.1): it
-catches invented numbers, and numbers attached to the wrong category in the
-same sentence. The real accuracy test is the eval set.
+This is a safety net, not a proof of correctness (SPEC.md 18.1). It catches
+invented numbers and counts, and numbers attached to the wrong category, month,
+kind (income or expenses) or direction. The context checks are in fact_check.py.
+The real accuracy test is the eval set.
 """
 
 import json
@@ -11,26 +12,40 @@ from collections.abc import Iterable
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-TOLERANCE = Decimal("0.5")
+from fact_check import collect_facts, context_problems
+
+# Allowed rounding, by the number of decimals the answer shows: 8,450 may stand
+# for 8,450.50, but 1,001.50 may not stand for 1,001.10.
+TOLERANCE = {0: Decimal("0.5"), 1: Decimal("0.1")}
+FINE_TOLERANCE = Decimal("0.01")
 _DATES = re.compile(r"\b\d{4}-\d{2}(?:-\d{2})?\b|\b\d{1,2}[./]\d{1,2}[./]\d{2,4}\b")
 _NUMBER = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?")
+_COUNT = re.compile(r"(?<![\d,.\-])(\d{1,2})\s+(?:עסקאות|חיובים|חריגות)")
+_DENIAL = re.compile(r"(?<![א-ת])(?:ו|ש)?(?:לא|אין|אינ[א-ת]*)(?![א-ת])")
 _SENTENCE = re.compile(r"(?<!\d)[.!?](?!\d)|\n|;")
 
 
 def numbers_in_text(text: str) -> list[tuple[str, Decimal]]:
     """Numbers a reader would see, as (as written, value). Dates, years and
-    small whole numbers (counts, ordinals) are left out, as the spec says."""
+    small whole numbers (counts, ordinals) are left out, as the spec says,
+    unless they are clearly money or a percentage."""
     found: list[tuple[str, Decimal]] = []
-    for match in _NUMBER.finditer(_DATES.sub(" ", text)):
+    text = _DATES.sub(" ", text)
+    for match in _NUMBER.finditer(text):
         token = match.group()
         try:
             value = Decimal(token.replace(",", ""))
         except InvalidOperation:
             continue
         whole = "." not in token
-        if whole and value < 10:
+        is_amount = bool(
+            re.match(r"\s?\**\s?(?:₪|ש\"ח|%)", text[match.end():]) or re.search(r"₪\s?$", text[:match.start()])
+        )
+        if value == 0:
             continue
-        if whole and "," not in token and 1900 <= value <= 2100:
+        if whole and value < 10 and not is_amount:
+            continue
+        if whole and "," not in token and 1900 <= value <= 2100 and not is_amount:
             continue
         found.append((token, value))
     return found
@@ -73,34 +88,76 @@ def collect_category_pairs(value: Any, pairs: dict[str, set[Decimal]] | None = N
     return pairs
 
 
-def _matches(value: Decimal, allowed: Iterable[Decimal]) -> bool:
-    return any(abs(value - candidate) <= TOLERANCE for candidate in allowed)
+def _close(token: str, value: Decimal, candidate: Decimal) -> bool:
+    decimals = len(token.partition(".")[2])
+    return abs(value - candidate) <= TOLERANCE.get(decimals, FINE_TOLERANCE)
 
 
-def find_problems(answer: str, tool_results: list[str], profile_text: str = "") -> list[str]:
-    """Return a Hebrew description of every number that could not be verified."""
+def _matches(token: str, value: Decimal, allowed: Iterable[Decimal]) -> bool:
+    return any(_close(token, value, candidate) for candidate in allowed)
+
+
+def collect_counts(value: Any) -> set[int]:
+    """Counts a tool result supports: whole-number fields (not ids) and list lengths."""
+    counts: set[int] = set()
+    if isinstance(value, dict):
+        for name, item in value.items():
+            if isinstance(item, int) and not isinstance(item, bool) and name != "id":
+                counts.add(item)
+            counts |= collect_counts(item)
+    elif isinstance(value, list):
+        counts.add(len(value))
+        for item in value:
+            counts |= collect_counts(item)
+    elif isinstance(value, str):
+        counts |= {int(number) for number in _COUNT.findall(value)}
+    return counts
+
+
+def find_problems(
+    answer: str, tool_results: list[str], profile_text: str = "", question: str = ""
+) -> list[str]:
+    """Return a Hebrew description of every number that could not be verified.
+
+    A number from the user's question may be repeated only in a sentence that
+    denies it ("there is no expense of 9,000"), not in one that accepts it.
+    """
     parsed: list[Any] = []
     for content in tool_results:
         try:
             parsed.append(json.loads(content))
         except (json.JSONDecodeError, TypeError):
             continue
-    allowed = collect_numbers(parsed) | {n for _, n in numbers_in_text(profile_text)}
+    profile_numbers = {n for _, n in numbers_in_text(profile_text)}
+    allowed = collect_numbers(parsed) | profile_numbers
     pairs = collect_category_pairs(parsed)
+    facts = collect_facts(parsed)
+    counts = collect_counts(parsed) | {int(n) for n in profile_numbers if n == n.to_integral_value()}
 
     problems: list[str] = []
-    for token, value in numbers_in_text(answer):
-        if not _matches(value, allowed) and token not in problems:
-            problems.append(token)
+    asked = {n for _, n in numbers_in_text(question)}
+    for sentence in _SENTENCE.split(answer):
+        denied = asked if _DENIAL.search(sentence) else set()
+        for token, value in numbers_in_text(sentence):
+            if not _matches(token, value, allowed) and value not in denied and token not in problems:
+                problems.append(token)
+
+    # With no tool results there is nothing to count, so any count is suspicious.
+    for match in _COUNT.finditer(answer):
+        if int(match.group(1)) not in counts and match.group(1) not in problems:
+            problems.append(match.group())
 
     for sentence in _SENTENCE.split(answer):
+        for problem in context_problems(sentence, facts, numbers_in_text, _close, profile_numbers):
+            if problem not in problems:
+                problems.append(problem)
         named = [category for category in pairs if category in sentence]
         if len(named) != 1:
             continue
         own = pairs[named[0]]
         others = set().union(*(numbers for name, numbers in pairs.items() if name != named[0]))
         for token, value in numbers_in_text(sentence):
-            if _matches(value, own) or not _matches(value, others):
+            if _matches(token, value, own) or not _matches(token, value, others):
                 continue
             problem = f"{token} ליד {named[0]} (המספר שייך לקטגוריה אחרת)"
             if problem not in problems:

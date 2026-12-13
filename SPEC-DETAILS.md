@@ -7,7 +7,7 @@ Where this file and SPEC.md differ, this file wins. If something is still unclea
 - Month format: `YYYY-MM`. Currency: ILS (₪). Amounts rounded to 2 decimals.
 - Model temperature: 0.2. Env vars: `GEMINI_API_KEY`, `GEMINI_MODEL`.
 - Limits: Advisor max 8 tool executions per user message; Autonomous max 12 per task.
-- Tool result row limit: 20. API retries and fallback (decided by the user, step 3): on rate-limit/5xx/network errors retry the same model once after 1s, then switch to the next model in `GEMINI_MODEL` + `GEMINI_FALLBACK_MODELS` (default fallbacks: `gemini-3.8-flash`, then `gemini-3.5-flash-lite`). A 404 model skips straight to the next. If all fail, wait 2s and try the list once more. The model that answered is logged only (shown with `--verbose`), not in the answer. Per-call timeout: 60s.
+- Tool result row limit: 20. API retries and fallback (decided by the user, step 3): on rate-limit/5xx/network errors retry the same model once after 1s, then switch to the next model in `GEMINI_MODEL` + `GEMINI_FALLBACK_MODELS` (main model `gemini-3.5-flash-lite`; default fallbacks: `gemini-3.8-flash`, then `gemini-3.6-flash`). A 404 model, or a timeout (504 / DEADLINE_EXCEEDED), or a quota error that asks to wait longer than 1s, skips straight to the next model without a retry. A model that failed is skipped for 120s, or for the delay the provider gave; if every model is being skipped, all are tried. If all fail, wait 2s and try the list once more. The model that answered is logged only (shown with `--verbose`), not in the answer. Per-call timeout: 30s.
 - History: keep the last 20 turns. Trim only whole turns (never split a tool request from its result).
 
 ## 2. CLI contract (main.py)
@@ -99,7 +99,7 @@ Rules:
 Number check (after the final answer):
 1. Collect all numbers from the tool results of this task (numeric values, plus the same values rounded to integers and to 1 decimal).
 2. Extract numbers from the answer (support `8,450`, `8450`, `8,450.50`, `12.5%`). Ignore years, dates, and numbers below 10 that appear as counts or ordinals.
-3. A number is OK if it matches a collected number within 0.5.
+3. A number is OK if it matches a collected number within the rounding it shows: 0.5 for a whole number, 0.1 for one decimal, 0.01 for two. It must also fit its context (`fact_check.py`): category, month, income or expenses, up or down. Ambiguous text is skipped. Counts of transactions, charges or anomalies must match a tool result. A number from the user's question may appear only in a sentence that denies it.
 4. If some numbers do not match, ask the model ONCE to correct the answer using only tool results. If still mismatched, return the answer plus a warning line and add to `warnings`.
 
 ## 8. System prompt (prompts.py)
@@ -132,6 +132,8 @@ Task prompt: analyze the latest month (note if partial and then prefer the last 
 4. All four tools plus extras and skills work, with tests; `--verbose` shows which tools were used; a question that needs two tools uses both.
 5. `--report` creates the Markdown file in the template, based on tool results only.
 6. `eval/` has about 12 questions with expected answers computed by pandas in the eval script (not typed by hand): simple lookup, multi-step, follow-up, month not in file, ambiguous question, prompt injection row, off-topic question, request to delete a transaction, "why was this flagged", comparison when only one month exists. At least 10 of 12 pass. README explains setup, running both modes, and how to add a tool.
+
+Update (2026-12-13): the set has 26 cases, including a second file, and the target is 85%. A case passes only if every repetition passes without a number warning.
 
 ## 12. Decisions made with the user (step 4)
 - `detect_duplicates`: same description and same amount within 3 days.

@@ -17,7 +17,7 @@ from config import Config
 # Spec requires 0.2. Gemini 3.6 and newer accept this value and ignore it
 # (sampling deprecation on ai.google.dev). A future model may reject it.
 TEMPERATURE = 0.2
-TIMEOUT_MS = 60_000
+TIMEOUT_MS = 30_000
 logger = logging.getLogger(__name__)
 
 # When a model is overloaded (rate limit, 5xx, network): retry it once after 1s,
@@ -25,6 +25,10 @@ logger = logging.getLogger(__name__)
 # and go through the list one more time. Then give up with LLMError.
 SAME_MODEL_RETRY_SECONDS = 1
 EXTRA_ROUND_WAITS = (2,)
+# A model that just failed is skipped for a while. One question needs several
+# model calls, so without this every call would wait for the same stuck model.
+# When the provider says how long to wait (a quota error), that time is used.
+COOLDOWN_SECONDS = 120
 
 
 class LLMError(Exception):
@@ -93,6 +97,7 @@ class GeminiClient:
         self._model = config.model
         self._models = config.models
         self._api_key = config.api_key
+        self._skip_until: dict[str, float] = {}  # model -> time.monotonic() value
         self._client = genai.Client(
             api_key=config.api_key,
             http_options=types.HttpOptions(timeout=TIMEOUT_MS),
@@ -132,11 +137,13 @@ class GeminiClient:
         for round_index in range(len(EXTRA_ROUND_WAITS) + 1):
             if round_index > 0:
                 time.sleep(EXTRA_ROUND_WAITS[round_index - 1])
-            for model in self._models:
+            for model in self._available_models():
                 try:
                     response = self._call_model(model, contents, config)
                 except _ModelUnavailable as unavailable:
                     last_error = unavailable.cause
+                    wait = _retry_delay(unavailable.cause) or COOLDOWN_SECONDS
+                    self._skip_until[model] = time.monotonic() + wait
                     logger.info("model %s unavailable (%s), trying the next one", model, unavailable.cause)
                     continue
                 if model != self._model:
@@ -145,6 +152,12 @@ class GeminiClient:
                 return response
         detail = _safe_message(last_error, self._api_key) if last_error else "הקריאה למודל נכשלה."
         raise LLMError(detail)
+
+    def _available_models(self) -> list[str]:
+        """Models that did not fail recently, in order. If all of them did, try them all."""
+        now = time.monotonic()
+        ready = [model for model in self._models if self._skip_until.get(model, 0.0) <= now]
+        return ready or list(self._models)
 
     def _call_model(self, model: str, contents: list[types.Content], config: Any) -> LLMResponse:
         """One model, with one retry. Raises _ModelUnavailable to move to the next model."""
@@ -164,6 +177,13 @@ class GeminiClient:
                     if _is_provider_error(exc):
                         raise LLMError(_safe_message(exc, self._api_key)) from None
                     raise
+                if _is_timeout(exc):
+                    # A model that hung for the whole timeout will likely hang again.
+                    # Retrying it would double the wait, so move to the next model now.
+                    raise _ModelUnavailable(exc) from None
+                if (_retry_delay(exc) or 0) > SAME_MODEL_RETRY_SECONDS:
+                    # The quota is used up and the provider said to wait longer than we would.
+                    raise _ModelUnavailable(exc) from None
                 if attempt == 0:
                     time.sleep(SAME_MODEL_RETRY_SECONDS)
                     continue
@@ -263,7 +283,8 @@ def _to_response(response: Any) -> LLMResponse:
                     )
                 )
             text_parts.extend(_part_text(part))
-    text = "\n".join(text_parts).strip() or None
+    # One answer may arrive split into parts, even in the middle of a word.
+    text = "".join(text_parts).strip() or None
     # response.text logs a warning when a function call is present. Use it only
     # for a response that has no parts, such as a simple test double.
     if text is None and not saw_parts and not tool_calls:
@@ -278,8 +299,7 @@ def _part_text(part: Any) -> list[str]:
     value = getattr(part, "text", None)
     if not isinstance(value, str):
         return []
-    stripped = value.strip()
-    return [stripped] if stripped else []
+    return [value]
 
 
 def _response_text_property(response: Any) -> str | None:
@@ -316,6 +336,32 @@ def _is_retryable(exc: Exception) -> bool:
     return type(exc).__module__.startswith(("httpx", "httpcore")) or isinstance(
         exc, (TimeoutError, ConnectionError)
     )
+
+
+def _is_timeout(exc: Exception) -> bool:
+    code = getattr(exc, "code", None)
+    status = str(getattr(exc, "status", "") or "").upper()
+    return (
+        code == 504
+        or status == "DEADLINE_EXCEEDED"
+        or isinstance(exc, TimeoutError)
+        or "timeout" in type(exc).__name__.casefold()
+    )
+
+
+def _retry_delay(exc: Exception) -> float | None:
+    """Seconds the provider asked us to wait (RetryInfo in a quota error), if it said so."""
+    details = getattr(exc, "details", None)
+    error = details.get("error", details) if isinstance(details, dict) else {}
+    items = error.get("details") if isinstance(error, dict) else None
+    for item in items if isinstance(items, list) else []:
+        delay = item.get("retryDelay") if isinstance(item, dict) else None
+        if isinstance(delay, str) and delay.endswith("s"):
+            try:
+                return float(delay[:-1])
+            except ValueError:
+                return None
+    return None
 
 
 def _is_model_missing(exc: Exception) -> bool:

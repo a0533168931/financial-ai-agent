@@ -6,12 +6,13 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-# Stable Flash model from https://ai.google.dev/gemini-api/docs/models (checked Nov 2026).
-# gemini-3.8-flash is newer, but its servers were returning 503 and 504.
-DEFAULT_MODEL = "gemini-3.6-flash"
+# Measured on the free tier, 2026-12-13: flash-lite answers in about half a second,
+# while 3.6 and 3.8 allow only 20 requests a day each (one question uses about 3),
+# and 3.6 sometimes hung until the timeout.
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
 # Free-tier models with function calling, tried in order when the main model is
-# overloaded (checked on aistudio.google.com/docs/models, 2026-11-26). Chosen by the user.
-DEFAULT_FALLBACK_MODELS = ("gemini-3.8-flash", "gemini-3.5-flash-lite")
+# overloaded (checked on aistudio.google.com/docs/models, 2026-11-26).
+DEFAULT_FALLBACK_MODELS = ("gemini-3.8-flash", "gemini-3.6-flash")
 _ENV_PATH = Path(__file__).resolve().parent / ".env"
 
 
